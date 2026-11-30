@@ -1,3 +1,11 @@
+> **Fork Notice:** This is a modified version of [NSBum/fuel_calculator](https://github.com/NSBum/fuel_calculator).
+>
+> **Changes in this fork:**
+> - Added **Pounds (lb)** and **Kilograms (kg)** radio buttons with automatic input conversion.
+> - Replaced manual fuel density input with a **Fuel temperature (°C)** field that calculates Jet A / Jet A-1 density automatically (`0.804 - 0.00083 * (Temp_C - 15)`).
+> - Added a **Use OAT** button to pull outside air temperature directly from X-Plane 12.
+
+
 # Fuel Calculator
 
 FlyWithLua script for X-Plane 12 that calculates how much fuel to uplift. Enter trip fuel and fuel on board in pounds, apply an optional reserve percentage, and get the volume to add in litres or US gallons. I fly the Challenger 650 frequently between the U.S. and Europe; so dealing with the interconversion between imperial and metric units become a hassle. Don't want another [Gimli Glider](https://en.wikipedia.org/wiki/Gimli_Glider).
