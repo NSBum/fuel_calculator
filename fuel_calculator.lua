@@ -26,12 +26,27 @@ end
 
 local core = load_core()
 
+-- Safely find X-Plane 12 OAT dataref (with legacy fallback)
+local oat_dataref = XPLMFindDataRef("sim/weather/aircraft/temperature_ambient_deg_c")
+if oat_dataref == nil then
+    oat_dataref = XPLMFindDataRef("sim/weather/temperature_ambient_c")
+end
+
 local win = nil
 
-local trip_fuel_lb = "6000"
-local onboard_fuel_lb = "0"
-local density_kg_per_l = "0.819"
-local density_lb_per_gal = "6.84"
+local LB_TO_KG = 0.45359237
+local KG_TO_LB = 1.0 / LB_TO_KG
+local L_PER_USG = 3.785411784
+
+-- Standard Jet A / Jet A-1 reference values
+local REF_TEMP_C = 15.0
+local REF_DENSITY_KG_L = 0.804
+local THERMAL_EXPANSION_COEFF = 0.00083 -- kg/L per °C
+
+local weight_unit = "lb" -- "lb" or "kg"
+local trip_fuel_input = "6000"
+local onboard_fuel_input = "0"
+local fuel_temp_c_input = "15"
 
 local uplift_percent = 0
 local uplift_options = {
@@ -43,53 +58,95 @@ local uplift_options = {
 
 local volume_unit = "L"
 
-local required_with_uplift_lb = nil
-local fuel_to_add_lb = nil
+local calculated_density_kg_l = nil
+local calculated_density_lb_usg = nil
+local required_with_uplift_display = nil
+local fuel_to_add_display = nil
 local volume_to_add = nil
 local error_message = ""
+
+local function convert_input_values(target_unit)
+    local factor = (target_unit == "kg") and LB_TO_KG or KG_TO_LB
+
+    local trip_val = tonumber(trip_fuel_input)
+    if trip_val ~= nil then
+        trip_fuel_input = string.format("%.0f", trip_val * factor)
+    end
+
+    local onboard_val = tonumber(onboard_fuel_input)
+    if onboard_val ~= nil then
+        onboard_fuel_input = string.format("%.0f", onboard_val * factor)
+    end
+end
+
+local function calculate_density_from_temp(temp_c)
+    local density_kg_l = REF_DENSITY_KG_L - THERMAL_EXPANSION_COEFF * (temp_c - REF_TEMP_C)
+    -- Clamp to reasonable physical limits to avoid division by zero or invalid inputs
+    if density_kg_l <= 0.1 then
+        return nil, nil
+    end
+    local density_lb_usg = density_kg_l * KG_TO_LB * L_PER_USG
+    return density_kg_l, density_lb_usg
+end
 
 local function calculate_fuel_to_add()
     if core == nil then
         error_message = "Calculator core module is not loaded."
-        required_with_uplift_lb = nil
-        fuel_to_add_lb = nil
+        required_with_uplift_display = nil
+        fuel_to_add_display = nil
         volume_to_add = nil
         return
     end
 
-    local trip_lb = tonumber(trip_fuel_lb)
-    local onboard_lb = tonumber(onboard_fuel_lb)
+    local trip_val = tonumber(trip_fuel_input)
+    local onboard_val = tonumber(onboard_fuel_input)
+    local temp_c = tonumber(fuel_temp_c_input)
 
     error_message = ""
-    required_with_uplift_lb = nil
-    fuel_to_add_lb = nil
+    required_with_uplift_display = nil
+    fuel_to_add_display = nil
     volume_to_add = nil
+    calculated_density_kg_l = nil
+    calculated_density_lb_usg = nil
 
-    local density
-    if volume_unit == "USG" then
-        density = tonumber(density_lb_per_gal)
-    else
-        density = tonumber(density_kg_per_l)
+    if temp_c == nil then
+        error_message = "Invalid fuel temperature."
+        return
     end
+
+    local d_kg_l, d_lb_usg = calculate_density_from_temp(temp_c)
+    if d_kg_l == nil then
+        error_message = "Fuel temperature out of valid range."
+        return
+    end
+
+    calculated_density_kg_l = d_kg_l
+    calculated_density_lb_usg = d_lb_usg
+
+    -- Convert inputs to lb if the user is working in kg, since core.calculate expects lb
+    local trip_lb = (trip_val ~= nil and weight_unit == "kg") and (trip_val * KG_TO_LB) or trip_val
+    local onboard_lb = (onboard_val ~= nil and weight_unit == "kg") and (onboard_val * KG_TO_LB) or onboard_val
+
+    local density_for_core = (volume_unit == "USG") and d_lb_usg or d_kg_l
 
     local result, calc_error = core.calculate(
         trip_lb,
         onboard_lb,
         uplift_percent,
         volume_unit,
-        density
+        density_for_core
     )
 
     if result ~= nil then
-        required_with_uplift_lb = result.required_with_uplift_lb
-        fuel_to_add_lb = result.fuel_to_add_lb
+        local out_factor = (weight_unit == "kg") and LB_TO_KG or 1.0
+        required_with_uplift_display = result.required_with_uplift_lb * out_factor
+        fuel_to_add_display = result.fuel_to_add_lb * out_factor
         volume_to_add = result.volume_to_add
         error_message = ""
     else
         error_message = calc_error or "Calculation failed."
     end
 end
-
 function fuel_calculator_draw_window()
     if core == nil then
         imgui.TextUnformatted("Fuel Calculator failed to load.")
@@ -100,21 +157,58 @@ function fuel_calculator_draw_window()
     imgui.TextUnformatted("Fuel Calculator")
     imgui.Separator()
 
-    imgui.TextUnformatted("Fuel needed for trip, lb:")
+    -- Top Weight Unit Selection
+    imgui.TextUnformatted("Weight unit:")
+    local changed_weight_unit = false
+
+    local lb_selected = (weight_unit == "lb")
+    local clicked_lb
+    clicked_lb, lb_selected = imgui.RadioButton("Pounds (lb)", lb_selected)
+    if clicked_lb and weight_unit ~= "lb" then
+        weight_unit = "lb"
+        convert_input_values("lb")
+        changed_weight_unit = true
+    end
+
+    imgui.SameLine()
+
+    local kg_selected = (weight_unit == "kg")
+    local clicked_kg
+    clicked_kg, kg_selected = imgui.RadioButton("Kilograms (kg)", kg_selected)
+    if clicked_kg and weight_unit ~= "kg" then
+        weight_unit = "kg"
+        convert_input_values("kg")
+        changed_weight_unit = true
+    end
+
+    imgui.Separator()
+
+    -- Fuel Inputs
+    imgui.TextUnformatted(string.format("Fuel needed for trip, %s:", weight_unit))
     local changed_trip
-    changed_trip, trip_fuel_lb = imgui.InputText("##fc_trip_fuel_lb", trip_fuel_lb, 32)
+    changed_trip, trip_fuel_input = imgui.InputText("##fc_trip_fuel", trip_fuel_input, 32)
 
-    imgui.TextUnformatted("Fuel currently on board, lb:")
+    imgui.TextUnformatted(string.format("Fuel currently on board, %s:", weight_unit))
     local changed_onboard
-    changed_onboard, onboard_fuel_lb = imgui.InputText("##fc_onboard_fuel_lb", onboard_fuel_lb, 32)
+    changed_onboard, onboard_fuel_input = imgui.InputText("##fc_onboard_fuel", onboard_fuel_input, 32)
 
-    local changed_density = false
-    if volume_unit == "USG" then
-        imgui.TextUnformatted("Fuel density, lb/USG:")
-        changed_density, density_lb_per_gal = imgui.InputText("##fc_density_lb_per_gal", density_lb_per_gal, 32)
-    else
-        imgui.TextUnformatted("Fuel density, kg/L:")
-        changed_density, density_kg_per_l = imgui.InputText("##fc_density_kg_per_l", density_kg_per_l, 32)
+    imgui.TextUnformatted("Fuel temperature, °C:")
+    local changed_temp
+    imgui.PushItemWidth(160)
+    changed_temp, fuel_temp_c_input = imgui.InputText("##fc_fuel_temp_c", fuel_temp_c_input, 32)
+    imgui.PopItemWidth()
+
+    if oat_dataref ~= nil then
+        imgui.SameLine()
+        if imgui.Button("Use OAT") then
+            local oat_c = XPLMGetDataf(oat_dataref)
+            fuel_temp_c_input = string.format("%.1f", oat_c)
+            changed_temp = true
+        end
+    end
+
+    if calculated_density_kg_l ~= nil then
+        imgui.TextUnformatted(string.format("Calculated density: %.4f kg/L (%.2f lb/USG)", calculated_density_kg_l, calculated_density_lb_usg))
     end
 
     imgui.Separator()
@@ -140,14 +234,14 @@ function fuel_calculator_draw_window()
     imgui.Separator()
     imgui.TextUnformatted("Volume unit for output:")
 
-    local changed_unit = false
+    local changed_vol_unit = false
 
     local litres_selected = (volume_unit == "L")
     local clicked_l
     clicked_l, litres_selected = imgui.RadioButton("Litres", litres_selected)
     if clicked_l and volume_unit ~= "L" then
         volume_unit = "L"
-        changed_unit = true
+        changed_vol_unit = true
     end
 
     imgui.SameLine()
@@ -157,10 +251,10 @@ function fuel_calculator_draw_window()
     clicked_g, gallons_selected = imgui.RadioButton("US Gallons", gallons_selected)
     if clicked_g and volume_unit ~= "USG" then
         volume_unit = "USG"
-        changed_unit = true
+        changed_vol_unit = true
     end
 
-    if imgui.Button("Calculate") or changed_trip or changed_onboard or changed_density or changed_uplift or changed_unit then
+    if imgui.Button("Calculate") or changed_weight_unit or changed_trip or changed_onboard or changed_temp or changed_uplift or changed_vol_unit then
         calculate_fuel_to_add()
     end
 
@@ -169,8 +263,8 @@ function fuel_calculator_draw_window()
     if error_message ~= "" then
         imgui.TextUnformatted(error_message)
     elseif volume_to_add ~= nil then
-        imgui.TextUnformatted(string.format("Required trip fuel with uplift: %.0f lb", required_with_uplift_lb))
-        imgui.TextUnformatted(string.format("Fuel to uplift: %.0f lb", fuel_to_add_lb))
+        imgui.TextUnformatted(string.format("Required trip fuel with uplift: %.0f %s", required_with_uplift_display, weight_unit))
+        imgui.TextUnformatted(string.format("Fuel to uplift: %.0f %s", fuel_to_add_display, weight_unit))
 
         local rounded_volume_to_add = core.round_up_to_nearest_10(volume_to_add)
         if volume_unit == "USG" then
@@ -185,12 +279,8 @@ function fuel_calculator_draw_window()
     end
 
     imgui.Separator()
-    imgui.TextUnformatted("Formula:")
-    if volume_unit == "USG" then
-        imgui.TextUnformatted("(trip_lb * uplift - onboard_lb) / lb_per_USG")
-    else
-        imgui.TextUnformatted("(trip_lb * uplift - onboard_lb) * 0.45359237 / kg_per_L")
-    end
+    imgui.TextUnformatted("Density Formula (Jet A / A-1):")
+    imgui.TextUnformatted("0.804 - 0.00083 * (Temp_C - 15)")
 end
 
 function fuel_calculator_on_close(wnd)
@@ -206,7 +296,7 @@ function fuel_calculator_show_window()
         win = nil
     end
 
-    win = float_wnd_create(430, 400, 1, true)
+    win = float_wnd_create(430, 460, 1, true)
     float_wnd_set_title(win, "Fuel Calculator")
     float_wnd_set_imgui_builder(win, fuel_calculator_draw_window)
     float_wnd_set_onclose(win, "fuel_calculator_on_close")
