@@ -1,4 +1,7 @@
 -- Fuel Calculator for X-Plane 12 / FlyWithLua NG+
+-- Original script by NSBum: https://github.com/NSBum/fuel_calculator
+-- Modified by capau: Added kg/lb weight radio buttons,
+-- temperature-based Jet A/A-1 density calculation, and "Use OAT" button.
 
 if not SUPPORTS_FLOATING_WINDOWS then
     logMsg("Fuel Calculator: floating windows are not supported by this FlyWithLua version.")
